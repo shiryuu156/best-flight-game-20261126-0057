@@ -1,0 +1,203 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Ridge Runner — Alpine Ring Run</title>
+<style>
+  :root {
+    --glow: #4dd7ff;
+    --amber: #ffb340;
+    --ink: #dff3ff;
+    --panel: rgba(8, 18, 28, 0.62);
+  }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; height: 100%; overflow: hidden; background: #0a141e; }
+  body { font-family: system-ui, -apple-system, "Segoe UI", sans-serif; color: var(--ink); }
+  #scene, #scene canvas { position: fixed; inset: 0; display: block; }
+  #hud { position: fixed; inset: 0; pointer-events: none; z-index: 5; }
+
+  .panel {
+    background: var(--panel);
+    border: 1px solid rgba(77, 215, 255, 0.35);
+    border-radius: 8px;
+    box-shadow: 0 0 18px rgba(77, 215, 255, 0.18), inset 0 0 24px rgba(77, 215, 255, 0.06);
+    backdrop-filter: blur(2px);
+  }
+  .label { font-size: 10px; letter-spacing: 0.18em; color: #8fc6dd; }
+  .value { font-family: ui-monospace, "SF Mono", Menlo, monospace; font-weight: 700; color: var(--ink); text-shadow: 0 0 8px rgba(77, 215, 255, 0.8); }
+
+  /* Top-left: mission scoreboard. */
+  #scoreboard { position: absolute; top: 14px; left: 14px; padding: 10px 14px; display: flex; gap: 22px; align-items: center; }
+  #scoreboard .value { font-size: 22px; }
+  #scoreboard .sub { font-size: 11px; color: #8fc6dd; margin-top: 2px; }
+
+  /* Top-right: throttle. */
+  #throttle-box { position: absolute; top: 14px; right: 14px; padding: 10px 14px; width: 210px; }
+  #throttle-box .row { display: flex; justify-content: space-between; align-items: baseline; }
+  #throttle-box .value { font-size: 20px; }
+  #thr-track { margin-top: 6px; height: 10px; border-radius: 5px; background: rgba(255,255,255,0.12); overflow: hidden; }
+  #thr-fill { height: 100%; width: 0%; background: linear-gradient(90deg, #2f9e5f, var(--amber), #ff5a2a); transition: width 0.12s linear; }
+  #fuel-track { margin-top: 6px; height: 10px; border-radius: 5px; background: rgba(255,255,255,0.12); overflow: hidden; }
+  #fuel-fill { height: 100%; width: 100%; background: linear-gradient(90deg, #37b6e8, #7fe3ff); transition: width 0.2s linear; }
+  #fuel-fill.low { background: linear-gradient(90deg, #ff5a2a, #ff2222); animation: blink 0.6s steps(2) infinite; }
+
+  /* Bottom-left: instruments — horizon + digital readouts. */
+  #instruments { position: absolute; left: 14px; bottom: 14px; padding: 12px; display: flex; gap: 14px; align-items: center; }
+  #horizon { width: 132px; height: 132px; display: block; }
+  #readouts { display: grid; grid-template-columns: auto auto; gap: 6px 18px; }
+  #readouts .value { font-size: 21px; }
+  #readouts .value.small { font-size: 15px; }
+
+  /* Bottom-right: phase + controls hint. */
+  #status-box { position: absolute; right: 14px; bottom: 14px; padding: 10px 14px; text-align: right; }
+  #hud-state { font-size: 13px; letter-spacing: 0.14em; color: var(--amber); font-weight: 700; }
+  #controls-hint { font-size: 11px; color: #8fc6dd; margin-top: 4px; line-height: 1.5; }
+
+  /* Centre-top: guide arrow to the next ring. */
+  #guide { position: absolute; top: 16px; left: 50%; transform: translateX(-50%); text-align: center; }
+  #guide-arrow { font-size: 30px; color: var(--amber); text-shadow: 0 0 12px rgba(255, 179, 64, 0.9); line-height: 1; transition: transform 0.15s linear; }
+  #guide-label { font-size: 12px; letter-spacing: 0.2em; font-weight: 700; margin-top: 2px; }
+  #guide-dist { font-family: ui-monospace, Menlo, monospace; font-size: 13px; color: var(--ink); }
+
+  /* Centre message line. */
+  #message {
+    position: absolute; left: 50%; top: 22%; transform: translateX(-50%);
+    padding: 10px 22px; font-size: 17px; font-weight: 600; letter-spacing: 0.04em;
+    opacity: 0; transition: opacity 0.25s; white-space: nowrap;
+  }
+  #message.show { opacity: 1; }
+
+  /* Stall warning. */
+  #stall {
+    position: absolute; left: 50%; top: 34%; transform: translateX(-50%);
+    color: #ff4444; font-weight: 800; font-size: 26px; letter-spacing: 0.3em;
+    text-shadow: 0 0 16px rgba(255, 40, 40, 0.9); display: none;
+  }
+  #stall.on { display: block; animation: blink 0.5s steps(2) infinite; }
+  @keyframes blink { 50% { opacity: 0.25; } }
+
+  /* Overlays: title / crash / done. */
+  .overlay {
+    position: fixed; inset: 0; z-index: 10; display: flex; align-items: center; justify-content: center;
+    background: radial-gradient(ellipse at center, rgba(6, 16, 26, 0.25) 0%, rgba(6, 16, 26, 0.72) 100%);
+    pointer-events: auto;
+  }
+  .overlay.hidden { display: none; }
+  .card {
+    text-align: center; padding: 34px 48px; max-width: 620px;
+    background: rgba(8, 18, 28, 0.78); border: 1px solid rgba(77, 215, 255, 0.4); border-radius: 14px;
+    box-shadow: 0 0 40px rgba(77, 215, 255, 0.25);
+  }
+  .card h1 { margin: 0 0 4px; font-size: 44px; letter-spacing: 0.06em; color: #fff; text-shadow: 0 0 24px rgba(77, 215, 255, 0.8); }
+  .card h2 { margin: 0 0 10px; font-size: 30px; letter-spacing: 0.06em; }
+  .card .tagline { color: var(--amber); font-weight: 700; letter-spacing: 0.24em; font-size: 13px; margin-bottom: 16px; }
+  .card p { color: #c4dcea; line-height: 1.55; font-size: 15px; margin: 8px 0; }
+  .card .keys { font-family: ui-monospace, Menlo, monospace; font-size: 13px; color: var(--ink); background: rgba(255,255,255,0.07); border-radius: 6px; padding: 10px 14px; margin: 14px 0; line-height: 1.9; }
+  .card button {
+    pointer-events: auto; cursor: pointer; margin-top: 10px; padding: 13px 34px; font-size: 17px; font-weight: 700;
+    letter-spacing: 0.08em; color: #06202e; background: linear-gradient(180deg, #7fe3ff, #37b6e8);
+    border: none; border-radius: 9px; box-shadow: 0 0 22px rgba(77, 215, 255, 0.55);
+  }
+  .card button:hover { filter: brightness(1.1); }
+  .stats { display: flex; gap: 34px; justify-content: center; margin: 16px 0 6px; }
+  .stats .value { font-size: 26px; }
+  .hidden { display: none !important; }
+  #status { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+</style>
+<script type="importmap">
+{
+  "imports": {
+    "three": "./vendor/three/three.module.min.js"
+  }
+}
+</script>
+</head>
+<body>
+<div id="scene" aria-label="Ridge Runner flight game"></div>
+
+<div id="hud">
+  <div id="scoreboard" class="panel">
+    <div><div class="label">SCORE</div><div class="value" id="hud-score">0</div></div>
+    <div><div class="label">RINGS</div><div class="value" id="hud-rings">0 / 8</div></div>
+    <div><div class="label">TIME</div><div class="value" id="hud-time">00:00</div></div>
+  </div>
+
+  <div id="throttle-box" class="panel">
+    <div class="row"><span class="label">THROTTLE</span><span class="value" id="hud-thr">0%</span></div>
+    <div id="thr-track"><div id="thr-fill"></div></div>
+    <div class="row" style="margin-top:8px"><span class="label">FUEL</span><span class="value" id="hud-fuel">100%</span></div>
+    <div id="fuel-track"><div id="fuel-fill"></div></div>
+  </div>
+
+  <div id="guide">
+    <div id="guide-arrow">&#10148;</div>
+    <div id="guide-label">RING 1</div>
+    <div id="guide-dist">—</div>
+  </div>
+
+  <div id="instruments" class="panel">
+    <canvas id="horizon" width="132" height="132" aria-label="Artificial horizon"></canvas>
+    <div id="readouts">
+      <div><div class="label">ALTITUDE</div><div class="value" id="hud-alt">0 FT</div></div>
+      <div><div class="label">AIRSPEED</div><div class="value" id="hud-spd">0 KT</div></div>
+      <div><div class="label">HEADING</div><div class="value" id="hud-hdg">000&deg; N</div></div>
+      <div><div class="label">VERT SPEED</div><div class="value small" id="hud-vs">+0 FPM</div></div>
+    </div>
+  </div>
+
+  <div id="status-box" class="panel">
+    <div id="hud-state">RIDGE RUNNER</div>
+    <div id="controls-hint">Arrows / WASD fly &middot; Shift throttle up &middot; Ctrl throttle down<br>Mouse drag steers &middot; C camera &middot; P pause &middot; M sound &middot; R restart</div>
+  </div>
+
+  <div id="message" class="panel"></div>
+  <div id="stall">! STALL !</div>
+</div>
+
+<div id="overlay-title" class="overlay">
+  <div class="card">
+    <h1>RIDGE RUNNER</h1>
+    <div class="tagline">ALPINE RING RUN</div>
+    <p>Take off from the mountain runway at dawn, thread all <b>8 glowing rings</b>
+    through the valley and over the lake, then bring her home and land on the strip.
+    Watch your speed — below 60 knots the wing quits and the mountain wins — and your
+    fuel: it burns with the throttle, and only a landing on the strip tops it up.</p>
+    <div class="keys">SHIFT throttle up &nbsp;&middot;&nbsp; CTRL throttle down<br>
+    ARROWS / WASD pitch &amp; bank &nbsp;&middot;&nbsp; MOUSE DRAG steers<br>
+    C cockpit / chase &nbsp;&middot;&nbsp; P pause &nbsp;&middot;&nbsp; R restart</div>
+    <button data-action="start">TAKE OFF</button>
+    <p class="sub">Best time: <span id="title-best">—</span> &middot; original game, no downloads, plays offline</p>
+  </div>
+</div>
+
+<div id="overlay-crash" class="overlay hidden">
+  <div class="card">
+    <h2 style="color:#ff6a5a">CRASHED</h2>
+    <p>The ridge claims another one. The valley, the lake and the runway are all still there —<br>your plane is not.</p>
+    <div class="stats">
+      <div><div class="label">SCORE</div><div class="value" id="crash-score">0</div></div>
+      <div><div class="label">RINGS</div><div class="value" id="crash-rings">0 / 8</div></div>
+    </div>
+    <button data-action="start">FLY AGAIN (R)</button>
+  </div>
+</div>
+
+<div id="overlay-done" class="overlay hidden">
+  <div class="card">
+    <h2 style="color:#7be495">MISSION COMPLETE</h2>
+    <p>All eight rings, and a greased landing back on the strip. The valley is yours, pilot.</p>
+    <div class="stats">
+      <div><div class="label">SCORE</div><div class="value" id="done-score">0</div></div>
+      <div><div class="label">TIME</div><div class="value" id="done-time">00:00</div></div>
+      <div><div class="label">RINGS</div><div class="value" id="done-rings">8 / 8</div></div>
+      <div><div class="label">BEST</div><div class="value" id="done-best">—</div></div>
+    </div>
+    <button data-action="start">FLY AGAIN (R)</button>
+  </div>
+</div>
+
+<p id="status" role="status" aria-live="polite"></p>
+<script type="module" src="./src/main.js"></script>
+</body>
+</html>
